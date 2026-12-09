@@ -1,203 +1,208 @@
--- 1. СВЯЗАННЫЙ КУРСОР
--- Перемещение MOVE, изменение четных строк
--- и удаление нечетных строк
+-- ============================================================
+-- ПОДГОТОВКА
+-- Создаём временную копию таблицы начислений
+-- Исходная таблица Nachislenie не изменяется
+DROP TABLE IF EXISTS pg_temp.lab7_n7_cursor_test;
 
--- Создаем временную копию таблицы начислений
-DROP TABLE IF EXISTS lab7_nachislenie;
-
-CREATE TEMP TABLE lab7_nachislenie AS
+CREATE TEMP TABLE lab7_n7_cursor_test AS
 SELECT *
 FROM "Nachislenie";
 
 
+-- 1. СВЯЗАННЫЙ КУРСОР
+-- Чётные строки изменяем, нечётные удаляем
+-- Для перемещения используем MOVE
 DO $$
 DECLARE
-    -- Объявляем курсор для простого запроса
-    c_simple CURSOR FOR
-        SELECT
-            "id_начисления",
-            "Количество_часов"
-        FROM lab7_nachislenie
+    -- Курсор связан с обычным SELECT-запросом
+    c_simple SCROLL CURSOR FOR
+        SELECT "id_начисления"
+        FROM lab7_n7_cursor_test
         ORDER BY "id_начисления";
 
-    v_row RECORD;
-    v_counter INTEGER := 0;
-    v_step INTEGER := 1;
-    v_moved INTEGER;
+    v_id INTEGER;
+    v_total INTEGER;
+    v_i INTEGER;
 BEGIN
+    -- Получаем количество строк
+    SELECT COUNT(*)
+    INTO v_total
+    FROM lab7_n7_cursor_test;
+
     -- Открываем курсор
     OPEN c_simple;
 
-    LOOP
-        -- Перемещаем курсор
-        MOVE FORWARD v_step FROM c_simple;
+    v_i := 1;
 
-        -- Получаем количество перемещенных строк
-        GET DIAGNOSTICS v_moved = ROW_COUNT;
+    -- Перебираем строки курсора
+    WHILE v_i <= v_total LOOP
 
-        -- Проверяем, удалось ли переместиться
-        IF v_moved < v_step THEN
-            EXIT;
-        END IF;
+        -- Перемещаем курсор к нужной позиции
+        MOVE ABSOLUTE (v_i - 1) FROM c_simple;
 
         -- Получаем текущую строку
-        FETCH PRIOR FROM c_simple INTO v_row;
+        FETCH NEXT FROM c_simple INTO v_id;
 
         EXIT WHEN NOT FOUND;
 
-        v_counter := v_counter + 1;
+        IF v_i % 2 = 0 THEN
 
-        -- Нечетные строки удаляем
-        IF v_counter % 2 = 1 THEN
+            -- Чётную строку изменяем
+            UPDATE lab7_n7_cursor_test
+            SET "Количество_часов" =
+                COALESCE("Количество_часов", 0) + 1
+            WHERE "id_начисления" = v_id;
 
-            DELETE FROM lab7_nachislenie
-            WHERE "id_начисления" = v_row."id_начисления";
+            RAISE NOTICE 'Изменена строка с ID %', v_id;
 
-            RAISE NOTICE
-                'Удалена нечетная строка: %',
-                v_row."id_начисления";
-
-        -- Четные строки изменяем
         ELSE
 
-            UPDATE lab7_nachislenie
-            SET "Количество_часов" =
-                "Количество_часов" + 1
-            WHERE "id_начисления" = v_row."id_начисления";
+            -- Нечётную строку удаляем
+            DELETE FROM lab7_n7_cursor_test
+            WHERE "id_начисления" = v_id;
 
-            RAISE NOTICE
-                'Изменена четная строка: %',
-                v_row."id_начисления";
+            RAISE NOTICE 'Удалена строка с ID %', v_id;
 
         END IF;
 
-        -- После первой строки перемещаемся на две позиции
-        v_step := 2;
+        v_i := v_i + 1;
 
     END LOOP;
 
     -- Закрываем курсор
     CLOSE c_simple;
 
-    RAISE NOTICE 'Обработка строк завершена';
 END;
 $$;
 
 
 -- Проверяем результат первого задания
 SELECT *
-FROM lab7_nachislenie
+FROM lab7_n7_cursor_test
 ORDER BY "id_начисления";
 
 
-
--- 2. СВЯЗАННЫЙ ПАРАМЕТРИЧЕСКИЙ КУРСОР
--- Получение данных из пятой строки с конца
--- Используем FETCH
+-- 2. ПАРАМЕТРИЧЕСКИЙ КУРСОР
+-- Выводим пятую с конца запись
+-- Для перемещения используем FETCH
 DO $$
 DECLARE
-    -- Объявляем параметрический курсор
-    c_param CURSOR (p_start_date DATE) FOR
+    v_min_hours INTEGER := 0;
+    v_count INTEGER;
+    v_position INTEGER;
+    v_row RECORD;
+
+    -- Курсор с входным параметром
+    c_param SCROLL CURSOR (p_min_hours INTEGER) FOR
         SELECT
             "id_начисления",
             "id_сотрудника",
             "id_вид_работы",
-            "id_работы",
             "Дата_начисления",
             "Количество_часов",
             "Налог"
         FROM "Nachislenie"
-        WHERE "Дата_начисления" >= p_start_date
-        ORDER BY
-            "Дата_начисления",
-            "id_начисления";
+        WHERE "Количество_часов" >= p_min_hours
+        ORDER BY "id_начисления";
 
-    v_row RECORD;
 BEGIN
-    -- Открываем курсор с параметром
-    OPEN c_param(DATE '2023-01-01');
 
-    -- Получаем пятую строку с конца
-    FETCH ABSOLUTE -5 FROM c_param INTO v_row;
+    -- Считаем количество подходящих записей
+    SELECT COUNT(*)
+    INTO v_count
+    FROM "Nachislenie"
+    WHERE "Количество_часов" >= v_min_hours;
 
-    IF FOUND THEN
+    -- Открываем курсор и передаём параметр
+    OPEN c_param(v_min_hours);
 
-        RAISE NOTICE 'Пятая строка с конца:';
-        RAISE NOTICE 'ID начисления: %',
-            v_row."id_начисления";
-        RAISE NOTICE 'ID сотрудника: %',
-            v_row."id_сотрудника";
-        RAISE NOTICE 'ID вида работы: %',
-            v_row."id_вид_работы";
-        RAISE NOTICE 'ID работы: %',
-            v_row."id_работы";
-        RAISE NOTICE 'Дата начисления: %',
-            v_row."Дата_начисления";
-        RAISE NOTICE 'Количество часов: %',
-            v_row."Количество_часов";
-        RAISE NOTICE 'Налог: %',
-            v_row."Налог";
+    IF v_count >= 5 THEN
+
+        -- Определяем позицию пятой записи с конца
+        v_position := v_count - 4;
+
+        -- Получаем запись по её абсолютной позиции
+        FETCH ABSOLUTE v_position
+        FROM c_param
+        INTO v_row;
+
+        IF FOUND THEN
+            RAISE NOTICE
+                'Пятая с конца запись: ID=%, сотрудник=%, вид работы=%, дата=%, часы=%, налог=%',
+                v_row."id_начисления",
+                v_row."id_сотрудника",
+                v_row."id_вид_работы",
+                v_row."Дата_начисления",
+                v_row."Количество_часов",
+                v_row."Налог";
+        END IF;
 
     ELSE
 
-        RAISE NOTICE
-            'В таблице недостаточно строк для получения пятой с конца';
+        RAISE NOTICE 'В таблице меньше пяти подходящих записей';
 
     END IF;
 
     -- Закрываем курсор
     CLOSE c_param;
+
 END;
 $$;
 
 
 -- 3. НЕСВЯЗАННЫЙ КУРСОР
--- Открытие для динамически создаваемого запроса
+-- Динамический SQL с использованием PREPARE
 DO $$
 DECLARE
-    -- Объявляем несвязанный курсор
-    c_dynamic REFCURSOR;
-
+    v_sql TEXT;
+    v_cursor REFCURSOR;
     v_row RECORD;
-
-    -- Условие динамического запроса
-    v_min_hours INTEGER := 30;
 BEGIN
-    -- Открываем курсор для динамического запроса
-    OPEN c_dynamic FOR EXECUTE
-        'SELECT
+
+    -- Формируем динамический запрос
+    v_sql := '
+        SELECT
             "id_начисления",
             "id_сотрудника",
             "Дата_начисления",
-            "Количество_часов",
-            "Налог"
-         FROM "Nachislenie"
-         WHERE "Количество_часов" >= $1
-         ORDER BY "Дата_начисления"'
-    USING v_min_hours;
+            "Количество_часов"
+        FROM "Nachislenie"
+        ORDER BY "id_начисления"
+    ';
 
-    RAISE NOTICE
-        'Начисления, в которых отработано не менее % часов:',
-        v_min_hours;
+    -- Открываем курсор для динамического запроса
+    OPEN v_cursor FOR EXECUTE v_sql;
 
-    -- Получаем строки из курсора
+    -- Получаем строки по одной
     LOOP
-        FETCH NEXT FROM c_dynamic INTO v_row;
+        FETCH NEXT FROM v_cursor INTO v_row;
 
         EXIT WHEN NOT FOUND;
 
         RAISE NOTICE
-            'Начисление: %, сотрудник: %, дата: %, часы: %, налог: %',
+            'ID: %, сотрудник: %, дата: %, часы: %',
             v_row."id_начисления",
             v_row."id_сотрудника",
             v_row."Дата_начисления",
-            v_row."Количество_часов",
-            v_row."Налог";
+            v_row."Количество_часов";
     END LOOP;
 
     -- Закрываем курсор
-    CLOSE c_dynamic;
+    CLOSE v_cursor;
 
-    RAISE NOTICE 'Работа с динамическим курсором завершена';
 END;
 $$;
+
+
+-- 4. ДОПОЛНИТЕЛЬНО: PREPARE
+-- Пример подготовленного запроса по первой ссылке
+PREPARE lab7_prepared_query (INTEGER) AS
+SELECT *
+FROM "Nachislenie"
+WHERE "id_сотрудника" = $1;
+
+-- Выполняем подготовленный запрос
+EXECUTE lab7_prepared_query(1);
+
+-- Удаляем подготовленный запрос
+DEALLOCATE lab7_prepared_query;

@@ -76,61 +76,57 @@ ORDER BY "id_начисления";
 -- 2. ПАРАМЕТРИЧЕСКИЙ КУРСОР
 DO $$
 DECLARE
-    v_min_hours INTEGER := 0;
+    v_cursor REFCURSOR;
+    v_min_hours INTEGER := 10;
     v_count INTEGER;
     v_position INTEGER;
     v_row RECORD;
-
-    -- Курсор с входным параметром
-    c_param SCROLL CURSOR (p_min_hours INTEGER) FOR
+    v_sql TEXT;
+BEGIN
+    -- Запрос с параметром $1
+    v_sql := '
         SELECT
             "id_начисления",
             "id_сотрудника",
-            "id_вид_работы",
             "Дата_начисления",
             "Количество_часов",
             "Налог"
         FROM "Nachislenie"
-        WHERE "Количество_часов" >= p_min_hours
-        ORDER BY "id_начисления";
+        WHERE "Количество_часов" >= $1
+        ORDER BY "id_начисления"
+    ';
 
-BEGIN
     -- Считаем количество подходящих записей
-    SELECT COUNT(*)
+    EXECUTE '
+        SELECT COUNT(*)
+        FROM "Nachislenie"
+        WHERE "Количество_часов" >= $1
+    '
     INTO v_count
-    FROM "Nachislenie"
-    WHERE "Количество_часов" >= v_min_hours;
+    USING v_min_hours;
 
-    -- Открываем курсор и передаём параметр
-    OPEN c_param(v_min_hours);
+    -- Открываем курсор и передаём значение для $1
+    OPEN v_cursor FOR EXECUTE v_sql USING v_min_hours;
 
     IF v_count >= 5 THEN
-
-        -- Определяем позицию пятой записи с конца
         v_position := v_count - 4;
 
-        -- Получаем нужную запись
-        FETCH ABSOLUTE v_position
-        FROM c_param
-        INTO v_row;
+        -- Получаем пятую запись с конца
+        FETCH ABSOLUTE v_position FROM v_cursor INTO v_row;
 
         IF FOUND THEN
-            RAISE NOTICE
-                'Пятая с конца запись: ID=%, сотрудник=%, вид работы=%, дата=%, часы=%, налог=%',
+            RAISE NOTICE 'Пятая запись с конца: ID = %, сотрудник = %, дата = %, часы = %, налог = %',
                 v_row."id_начисления",
                 v_row."id_сотрудника",
-                v_row."id_вид_работы",
                 v_row."Дата_начисления",
                 v_row."Количество_часов",
                 v_row."Налог";
         END IF;
-
     ELSE
-        RAISE NOTICE 'В таблице меньше пяти подходящих записей';
+        RAISE NOTICE 'Найдено меньше пяти подходящих записей';
     END IF;
 
-    -- Закрываем курсор
-    CLOSE c_param;
+    CLOSE v_cursor;
 END;
 $$;
 
@@ -138,127 +134,52 @@ $$;
 -- 3. НЕСВЯЗАННЫЙ КУРСОР
 DO $$
 DECLARE
-    v_sql TEXT;
-    v_sql_count TEXT;
     v_cursor REFCURSOR;
     v_row RECORD;
 
-    v_min_hours INTEGER := 0;
-    v_count INTEGER;
+    -- Название таблицы
+    v_table_name TEXT := 'Nachislenie';
 
+    -- Названия столбцов
+    v_id_column TEXT := 'id_начисления';
+    v_hours_column TEXT := 'Количество_часов';
+    v_employee_column TEXT := 'id_сотрудника';
+
+    -- Значение параметра
+    v_min_hours INTEGER := 10;
+
+    -- Строка динамического SQL
+    v_sql TEXT;
 BEGIN
-    
-    -- 3.1. Динамический запрос с одной строкой результата
-    v_sql_count :=
-        'SELECT COUNT(*)
-         FROM "Nachislenie"
-         WHERE "Количество_часов" >= $1';
+    -- Формируем запрос из переменных
+    v_sql := format(
+        'SELECT %I, %I, %I
+         FROM %I
+         WHERE %I >= $1
+         ORDER BY %I',
+        v_id_column,
+        v_employee_column,
+        v_hours_column,
+        v_table_name,
+        v_hours_column,
+        v_id_column
+    );
 
-    -- Выполняем запрос и сохраняем результат в переменную
-    EXECUTE v_sql_count
-    INTO v_count
-    USING v_min_hours;
-
-    RAISE NOTICE 'Количество подходящих начислений: %', v_count;
-
-
-    -- 3.2. Динамический запрос с несколькими строками
-    -- Открываем несвязанный курсор
-    v_sql :=
-        'SELECT
-            "id_начисления",
-            "id_сотрудника",
-            "Дата_начисления",
-            "Количество_часов"
-         FROM "Nachislenie"
-         WHERE "Количество_часов" >= $1
-         ORDER BY "id_начисления"';
+    RAISE NOTICE 'Выполняемый запрос: %', v_sql;
 
     -- Открываем курсор для динамического запроса
-    OPEN v_cursor FOR EXECUTE v_sql
-    USING v_min_hours;
+    OPEN v_cursor FOR EXECUTE v_sql USING v_min_hours;
 
-    -- Получаем записи по одной
     LOOP
         FETCH NEXT FROM v_cursor INTO v_row;
-
         EXIT WHEN NOT FOUND;
 
-        RAISE NOTICE
-            'ID начисления=%, сотрудник=%, дата=%, часы=%',
+        RAISE NOTICE 'ID = %, сотрудник = %, часы = %',
             v_row."id_начисления",
             v_row."id_сотрудника",
-            v_row."Дата_начисления",
             v_row."Количество_часов";
     END LOOP;
 
-    -- Закрываем курсор
     CLOSE v_cursor;
-
 END;
 $$;
-
-
--- 4. PREPARE
--- 4.1. Подготовленный запрос INSERT
--- Создаём временную таблицу для проверки INSERT
-DROP TABLE IF EXISTS lab7_prepare_test;
-
-CREATE TEMP TABLE lab7_prepare_test (
-    id INTEGER,
-    name TEXT,
-    active BOOLEAN,
-    amount NUMERIC
-);
-
--- Подготавливаем запрос с четырьмя параметрами
-PREPARE lab7_insert_plan (
-    INTEGER,
-    TEXT,
-    BOOLEAN,
-    NUMERIC
-) AS
-INSERT INTO lab7_prepare_test
-VALUES ($1, $2, $3, $4);
-
--- Выполняем подготовленный запрос
-EXECUTE lab7_insert_plan(
-    1,
-    'Hunter Valley',
-    TRUE,
-    200.00
-);
-
--- Проверяем добавленную запись
-SELECT *
-FROM lab7_prepare_test;
-
--- Освобождаем подготовленный запрос
-DEALLOCATE lab7_insert_plan;
-
-
--- 4.2. Подготовленный запрос SELECT
-PREPARE lab7_select_plan (
-    INTEGER,
-    DATE
-) AS
-SELECT
-    s."ФИО",
-    n."id_начисления",
-    n."Дата_начисления",
-    n."Количество_часов",
-    n."Налог"
-FROM "Sotrudnik" s
-JOIN "Nachislenie" n
-    ON s."id_сотрудника" = n."id_сотрудника"
-WHERE s."id_сотрудника" = $1
-  AND n."Дата_начисления" = $2;
-
--- Выполняем запрос для сотрудника с ID 1
-EXECUTE lab7_select_plan(
-    1,
-    DATE '2023-04-01'
-);
-
--- Освобождаем подготовленный запрос
-DEALLOCATE lab7_select_plan;
